@@ -9,6 +9,7 @@ Practical Java backend study and revision notes. Examples use a payment and even
 | [03 — Authentication](03-authentication.md) | SecurityContext, passwords, login, JWT, resource server and custom filters |
 | [04 — Authorization](04-authorization.md) | Roles, permissions, RBAC, method security, multi-tenancy and tests |
 | [05 — Keycloak](05-keycloak.md) | OIDC, PKCE, access tokens, resource server and role conversion |
+| [06 — Sorting](06-sorting.md) | Sort, derived ordering, Pageable, dynamic API sorting, indexes and keyset pagination |
 
 Chapters 01, 02 and 04 are organized revisions of the detailed lessons; 03 and 05 are companion references. Snippets illustrate individual concepts and are not one standalone production project. Imports, getters and infrastructure are omitted where not relevant.
 
