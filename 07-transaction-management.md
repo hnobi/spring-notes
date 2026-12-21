@@ -21,6 +21,73 @@ COMMIT;
 
 Atomicity alone does not stop lost updates or overdrafts. Constraints and correct concurrency control are still necessary.
 
+## Foundation: commit, rollback and visibility
+
+Consider PostgreSQL at READ COMMITTED, with a committed balance of 1000.
+
+| Step | Transaction A | Transaction B (ordinary SELECT) |
+|---|---|---|
+| 1 | BEGIN | BEGIN |
+| 2 | UPDATE balance to 800 | |
+| 3 | SELECT sees own 800 | SELECT sees committed 1000 |
+| 4a | COMMIT | Next SELECT sees 800 |
+| 4b (alternative) | ROLLBACK | Next SELECT still sees 1000 |
+
+Commit completes a transaction so its changes become durable and visible to later snapshots; uncommitted means changes executed but not completed. A transaction can read its own writes. Rollback discards uncommitted transactional database changes. It does not undo prior committed transactions, sequence allocation in PostgreSQL, or external HTTP/email operations. A compensating refund is a separate business transaction, not SQL rollback.
+
+PostgreSQL's MVCC (multi-version concurrency control) keeps row versions and uses a visibility snapshot. Ordinary readers can often read earlier committed versions while writers hold row locks, instead of waiting for every writer. MVCC does not eliminate write locks or conflicts. At READ COMMITTED each command sees a fresh snapshot of committed data; at REPEATABLE READ the transaction sees a stable snapshot from its first non-transaction-control statement.
+
+## Concurrency anomalies with timelines
+
+### Dirty read
+
+Initial committed balance 1000. A updates to 800 but does not commit. B reads 800. A rolls back, restoring 1000. B acted on a value that never committed. READ COMMITTED and higher prevent this. PostgreSQL also prevents dirty reads at its READ UNCOMMITTED setting.
+
+### Non-repeatable read
+
+1. A begins and selects wallet ID 1: 1000.
+2. B updates wallet ID 1 to 800 and commits.
+3. A executes the same SELECT again: 800 under READ COMMITTED.
+
+Both values are committed when read, but A's view changed within its transaction. REPEATABLE READ provides a stable snapshot (excluding A's own writes). Hibernate first-level cache can mask the anomaly when re-reading an already managed entity; use JDBC/native scalar queries or carefully clear/refresh the persistence context when demonstrating database-level behavior.
+
+### Phantom read
+
+1. A executes SELECT id, amount FROM payments WHERE amount >= 100, sees IDs 101 (150), 102 (200), 103 (120).
+2. B inserts ID 104 for 250 and commits.
+3. A repeats identical query and sees IDs 101–104 under READ COMMITTED.
+
+The set changed. Deleting or updating a row so it enters/leaves the predicate can also cause this. In contrast, non-repeatable read refers to a changed value of an existing row. SQL standard REPEATABLE READ may allow phantoms; PostgreSQL's implementation prevents them using snapshot isolation.
+
+### Lost update
+
+Start 100. A reads balance; B reads balance. A calculates 100-80=20, B calculates 100-70=30. A commits 20, B writes absolute 30 and commits after A. Both requests may report success; A's update is overwritten. Both read valid committed data, so READ COMMITTED alone is insufficient. Use version checking, SELECT FOR UPDATE before checking balance, or atomic UPDATE with a balance predicate.
+
+### Write skew
+
+Two on-call engineers are available; rule: at least one must remain on call. A reads both and marks engineer 1 unavailable. B reads both and marks engineer 2 unavailable. They update different rows, so both might commit at PostgreSQL REPEATABLE READ. Result: nobody on call. There is no lost update on a single row, but the cross-row invariant is broken. Use SERIALIZABLE with retries or lock a shared invariant row and recheck.
+
+## Choosing isolation
+
+| Level | Mental model | PostgreSQL example |
+|---|---|---|
+| READ_UNCOMMITTED | Can theoretically see uncommitted writes | Acts like READ_COMMITTED |
+| READ_COMMITTED | New committed snapshot for each statement | Ordinary list query, default |
+| REPEATABLE_READ | Reuse a consistent snapshot | Multi-query reports |
+| SERIALIZABLE | Successful transactions equivalent to some serial execution | Cross-row invariant requiring conflict detection |
+
+SERIALIZABLE does not mean every transaction literally runs one at a time. The database can allow concurrency and abort a transaction if it cannot guarantee serializable results. Retry the full database transaction outside the failed transaction, with bounded backoff. Do not blindly repeat external side effects. Isolation is separate from propagation: isolation controls concurrency visibility; propagation controls whether a method joins an existing transaction.
+
+## Spring rollback walkthrough
+
+Consider a @Transactional service doing a debit and credit. If the credit throws an unchecked IllegalStateException and that exception leaves the method through the Spring proxy, the transaction is normally marked for rollback, so the debit is discarded too. If this method joined an outer transaction, physical rollback is handled by the outer boundary.
+
+If a checked IOException escapes, standard Spring settings do not automatically roll back unless rollbackFor includes it or global rules are changed. Example: @Transactional(rollbackFor = IOException.class). noRollbackFor explicitly excludes selected exception types but cannot rescue a database transaction already failed or marked rollback-only.
+
+If the exception is caught and suppressed inside the transactional method, the proxy sees a normal return and may commit. Rethrow when the business operation failed or mark rollback-only if a normal return is required. Not all errors are recoverable: a PostgreSQL statement error can abort the transaction until rollback. If a participating inner REQUIRED method crosses its proxy and marks a shared transaction rollback-only, the outer may receive UnexpectedRollbackException even after catching the inner exception.
+
+Rollback can occur on commit too, including a constraint violation discovered during flush/commit or a serialization conflict. Returning from the service method body does not itself prove the database committed; the owning transaction interceptor still completes it.
+
 ## 2. Declarative transactions
 
 ```java
